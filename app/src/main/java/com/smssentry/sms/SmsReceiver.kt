@@ -25,13 +25,93 @@ class SmsReceiver : BroadcastReceiver() {
         const val EXTRA_SENDER = "extra_sender"
         const val EXTRA_BODY = "extra_body"
         const val EXTRA_TIMESTAMP = "extra_timestamp"
+
+        /**
+         * Runs the fast-path scam filter and posts the matching notification.
+         * Shared by SMS ([SmsReceiver]) and MMS ([com.smssentry.mms.MmsResultReceiver]).
+         */
+        suspend fun classifyAndNotify(
+            context: Context,
+            contactResolver: ContactResolver,
+            sender: String,
+            body: String,
+            knownThreadId: Long? = null,
+        ) {
+            // Resolve contact display name for notifications
+            val displayName = contactResolver.getDisplayName(sender)
+
+            // Resolve thread ID for notification grouping
+            val threadId = knownThreadId ?: try {
+                Telephony.Threads.getOrCreateThreadId(context, sender)
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not resolve thread ID for $sender", e)
+                sender.hashCode().toLong()
+            }
+
+            // Run scam classification and show the appropriate notification
+            val filterResult = classifySms(context, sender, body)
+
+            when (filterResult?.verdict) {
+                "SCAM" -> {
+                    NotificationHelper.showScamWarning(
+                        context = context,
+                        sender = sender,
+                        displayName = displayName,
+                        body = body,
+                        reason = filterResult.reason ?: "Suspicious content detected"
+                    )
+                }
+                "SUSPICIOUS" -> {
+                    NotificationHelper.showSuspiciousNotification(
+                        context = context,
+                        sender = sender,
+                        displayName = displayName,
+                        body = body,
+                        threadId = threadId
+                    )
+                }
+                else -> {
+                    // SAFE or undetermined — show normal notification
+                    NotificationHelper.showNewMessageNotification(
+                        context = context,
+                        sender = sender,
+                        displayName = displayName,
+                        body = body,
+                        threadId = threadId
+                    )
+                }
+            }
+        }
+
+        /**
+         * Classifies the SMS using FastPathFilter. Returns the [PreFilterResult]
+         * containing verdict (SCAM/SUSPICIOUS/SAFE) and reason, or null on error.
+         */
+        private suspend fun classifySms(
+            context: Context,
+            sender: String,
+            body: String
+        ): PreFilterResult? {
+            return try {
+                val db = DeepCheckDatabase.getInstance(context)
+                FastPathFilter.filter(
+                    context,
+                    body,
+                    sender,
+                    db.allowlistDao(),
+                    db.historyDao(),
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Error classifying SMS for threadHash=${sender.hashCode()}", e)
+                null
+            }
+        }
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.action
-        if (action != Telephony.Sms.Intents.SMS_DELIVER_ACTION &&
-            action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION
-        ) return
+        // SMS_DELIVER only reaches the default SMS app. Also handling SMS_RECEIVED would
+        // store and notify every message twice.
+        if (intent.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
 
         // Must call goAsync() inside onReceive before launching coroutine
         val pendingResult = goAsync()
@@ -66,50 +146,7 @@ class SmsReceiver : BroadcastReceiver() {
                     // it is our responsibility to store the message.
                     writeToSmsProvider(context, sender, body, finalTimestamp)
 
-                    // Resolve contact display name for notifications
-                    val displayName = contactResolver.getDisplayName(sender)
-
-                    // Resolve thread ID for notification grouping
-                    val threadId = try {
-                        Telephony.Threads.getOrCreateThreadId(context, sender)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Could not resolve thread ID for $sender", e)
-                        sender.hashCode().toLong()
-                    }
-
-                    // Run scam classification and show the appropriate notification
-                    val filterResult = classifySms(context, sender, body)
-
-                    when (filterResult?.verdict) {
-                        "SCAM" -> {
-                            NotificationHelper.showScamWarning(
-                                context = context,
-                                sender = sender,
-                                displayName = displayName,
-                                body = body,
-                                reason = filterResult.reason ?: "Suspicious content detected"
-                            )
-                        }
-                        "SUSPICIOUS" -> {
-                            NotificationHelper.showSuspiciousNotification(
-                                context = context,
-                                sender = sender,
-                                displayName = displayName,
-                                body = body,
-                                threadId = threadId
-                            )
-                        }
-                        else -> {
-                            // SAFE or undetermined — show normal notification
-                            NotificationHelper.showNewMessageNotification(
-                                context = context,
-                                sender = sender,
-                                displayName = displayName,
-                                body = body,
-                                threadId = threadId
-                            )
-                        }
-                    }
+                    classifyAndNotify(context, contactResolver, sender, body)
 
                     // Broadcast internally for UI updates
                     val broadcastIntent = Intent(ACTION_SMS_RECEIVED).apply {
@@ -148,30 +185,6 @@ class SmsReceiver : BroadcastReceiver() {
             Log.d(TAG, "SMS written to provider: $uri")
         } catch (e: Exception) {
             Log.e(TAG, "Failed to write SMS to content provider", e)
-        }
-    }
-
-    /**
-     * Classifies the SMS using FastPathFilter. Returns the [PreFilterResult]
-     * containing verdict (SCAM/SUSPICIOUS/SAFE) and reason, or null on error.
-     */
-    private suspend fun classifySms(
-        context: Context,
-        sender: String,
-        body: String
-    ): PreFilterResult? {
-        return try {
-            val db = DeepCheckDatabase.getInstance(context)
-            FastPathFilter.filter(
-                context,
-                body,
-                sender,
-                db.allowlistDao(),
-                db.historyDao(),
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Error classifying SMS for threadHash=${sender.hashCode()}", e)
-            null
         }
     }
 }

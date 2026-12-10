@@ -6,19 +6,33 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
-import android.telephony.SmsManager
 import android.util.Log
 import com.smssentry.BuildConfig
 import androidx.core.app.RemoteInput
+import com.smssentry.data.repository.SmsRepository
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Handles notification direct reply and mark-as-read actions.
  *
  * Actions:
- * - REPLY: Sends the reply SMS via SmsManager and persists to the SMS content provider
+ * - REPLY: Sends the reply through SmsRepository.sendSms (sends + saves to the provider)
  * - MARK_READ: Marks all messages in the thread as read
  */
 class NotificationActionReceiver : BroadcastReceiver() {
+
+    @EntryPoint
+    @InstallIn(SingletonComponent::class)
+    interface Deps { fun smsRepository(): SmsRepository }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     companion object {
         private const val TAG = "NotifActionReceiver"
@@ -56,57 +70,28 @@ class NotificationActionReceiver : BroadcastReceiver() {
             Log.d(TAG, "Sending reply to $sender: ${replyText.take(50)}...")
         }
 
-        try {
-            // Send the SMS
-            val smsManager = context.getSystemService(SmsManager::class.java)
-            val parts = smsManager.divideMessage(replyText)
-            if (parts.size == 1) {
-                smsManager.sendTextMessage(sender, null, replyText, null, null)
-            } else {
-                smsManager.sendMultipartTextMessage(sender, null, parts, null, null)
-            }
-
-            // Persist the sent message to the SMS content provider
+        val pending = goAsync()
+        scope.launch {
             try {
-                val values = ContentValues().apply {
-                    put(Telephony.Sms.ADDRESS, sender)
-                    put(Telephony.Sms.BODY, replyText)
-                    put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_SENT)
-                    put(Telephony.Sms.DATE, System.currentTimeMillis())
-                    put(Telephony.Sms.READ, 1)
-                    put(Telephony.Sms.SEEN, 1)
-                    if (threadId > 0) {
-                        put(Telephony.Sms.THREAD_ID, threadId)
-                    }
+                val repo = EntryPointAccessors.fromApplication(context, Deps::class.java).smsRepository()
+                if (!repo.sendSms(sender, replyText)) {
+                    Log.e(TAG, "Reply to thread $threadId failed")
+                    return@launch
                 }
-                context.contentResolver.insert(Telephony.Sms.CONTENT_URI, values)
-                Log.d(TAG, "Reply persisted to SMS provider")
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to persist reply (sent but not saved): ${e.message}")
+                // Replace the conversation notification with a short-lived "Reply sent" one
+                val notifManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                val notificationId = sender.hashCode()
+                notifManager.notify(
+                    notificationId,
+                    androidx.core.app.NotificationCompat.Builder(context, NotificationHelper.CHANNEL_NEW_SMS)
+                        .setSmallIcon(com.smssentry.R.drawable.ic_launcher_foreground)
+                        .setContentText("Reply sent")
+                        .setTimeoutAfter(2000)
+                        .build()
+                )
+            } finally {
+                pending.finish()
             }
-
-            // Update the notification to show reply was sent
-            val notifManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val notificationId = sender.hashCode()
-
-            // Create a "reply sent" notification to replace the existing one
-            val repliedNotification = androidx.core.app.NotificationCompat.Builder(
-                context, NotificationHelper.CHANNEL_NEW_SMS
-            )
-                .setSmallIcon(com.smssentry.R.drawable.ic_launcher_foreground)
-                .setContentText("Reply sent")
-                .build()
-
-            notifManager.notify(notificationId, repliedNotification)
-
-            // Auto-dismiss after a brief delay
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                notifManager.cancel(notificationId)
-            }, 2000)
-
-            Log.d(TAG, "Reply sent successfully to $sender")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to send reply to $sender", e)
         }
     }
 

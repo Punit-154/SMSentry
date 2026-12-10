@@ -28,3 +28,10 @@ Desktop.ini
 
 # Gemini agent conversation archives
 .gemini_archive/
+
+# Wrangler local state
+.wrangler/
+
+# Play review assets recorded on a personal phone (contain real SMS content)
+docs/play/screenshots/
+docs/play/*.mp4

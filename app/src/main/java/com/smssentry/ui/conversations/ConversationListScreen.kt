@@ -1,5 +1,10 @@
 package com.smssentry.ui.conversations
 
+import com.smssentry.data.util.ContactResolver
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.smssentry.sms.defaultSmsRoleIntent
+import com.smssentry.sms.isDefaultSmsApp
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
@@ -447,7 +452,7 @@ fun ConversationListScreen(
                             AlertDialog(
                                 onDismissRequest = { conversationToDelete = null },
                                 title = { Text(stringResource(R.string.delete_conversation_title)) },
-                                text = { Text(stringResource(R.string.delete_conversation_body, conv.displayName)) },
+                                text = { Text(stringResource(R.string.delete_conversation_body, ContactResolver.formatForDisplay(conv.displayName))) },
                                 confirmButton = {
                                     TextButton(
                                         onClick = {
@@ -611,7 +616,7 @@ private fun ConversationItem(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text(
-                            text = conversation.displayName,
+                            text = remember(conversation.displayName) { ContactResolver.formatForDisplay(conversation.displayName) },
                             fontWeight = if (isUnread) FontWeight.Bold else FontWeight.Medium,
                             style = MaterialTheme.typography.bodyLarge,
                             maxLines = 1,
@@ -849,29 +854,38 @@ private fun ConversationEmptyState(
                     tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                 )
                 Text(
-                    text = stringResource(R.string.sms_permission_required),
+                    text = stringResource(R.string.default_sms_app),
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
                     fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = stringResource(R.string.sms_permission_explanation),
+                    text = stringResource(R.string.set_default_to_view),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(8.dp))
+                val roleLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartActivityForResult()
+                ) { /* ON_RESUME re-checks role */ }
                 Button(
                     onClick = {
-                        val intent = Intent(
-                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                            android.net.Uri.fromParts("package", context.packageName, null)
-                        )
-                        context.startActivity(intent)
+                        if (context.isDefaultSmsApp()) {
+                            // Role held but READ_SMS revoked by the user — only Settings can restore it.
+                            context.startActivity(
+                                Intent(
+                                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    android.net.Uri.fromParts("package", context.packageName, null)
+                                )
+                            )
+                        } else {
+                            roleLauncher.launch(defaultSmsRoleIntent(context))
+                        }
                     }
                 ) {
-                    Text(stringResource(R.string.open_settings))
+                    Text(stringResource(if (context.isDefaultSmsApp()) R.string.open_settings else R.string.set_default))
                 }
             } else if (isSearchActive) {
                 // Search with no results

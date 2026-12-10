@@ -52,9 +52,8 @@
             android:name=".sms.SmsReceiver"
             android:permission="android.permission.BROADCAST_SMS"
             android:exported="true">
-            <intent-filter android:priority="999">
+            <intent-filter>
                 <action android:name="android.provider.Telephony.SMS_DELIVER" />
-                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
             </intent-filter>
         </receiver>
 
@@ -76,6 +75,21 @@
                 <action android:name="com.smssentry.ACTION_MARK_READ" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".mms.MmsResultReceiver"
+            android:exported="false" />
+
+        <!-- Hands MMS PDU files to the platform MMS service (it is granted access per request). -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.mmsfiles"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/mms_file_paths" />
+        </provider>
 
         <service
             android:name=".sms.HeadlessSmsSendService"

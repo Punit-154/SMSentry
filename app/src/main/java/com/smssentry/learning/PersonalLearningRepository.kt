@@ -1,5 +1,6 @@
 package com.smssentry.learning
 
+import com.smssentry.sms.canReadSms
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -209,9 +210,8 @@ class PersonalLearningRepository @Inject constructor(
     suspend fun importExistingSms(
         onProgress: (processed: Int, total: Int) -> Unit
     ): Int = withContext(Dispatchers.IO) {
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS)
-            != PackageManager.PERMISSION_GRANTED) {
-            Log.w(TAG, "Import skipped: READ_SMS permission not granted")
+        if (!context.canReadSms()) {
+            Log.w(TAG, "Import skipped: not default SMS app or READ_SMS not granted")
             return@withContext 0
         }
 

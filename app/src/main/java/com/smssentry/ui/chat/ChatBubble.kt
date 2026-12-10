@@ -1,5 +1,19 @@
 package com.smssentry.ui.chat
 
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -18,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.ui.res.stringResource
 import com.smssentry.R
 import androidx.compose.material3.Icon
@@ -79,12 +94,17 @@ fun ChatBubble(
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (isSent) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurface,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    message.imageUri?.let { MmsImage(uri = it, maxSize = 240.dp) }
+                    if (message.text.isNotBlank() || message.imageUri == null) {
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (isSent) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(2.dp))
@@ -99,7 +119,20 @@ fun ChatBubble(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (isSent) {
+                if (message.isFailed) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                    Text(
+                        text = " " + stringResource(R.string.mms_not_sent),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                } else if (isSent) {
                     Spacer(modifier = Modifier.width(4.dp))
                     Icon(
                         imageVector = if (message.isRead) Icons.Default.DoneAll else Icons.Default.Done,
@@ -112,4 +145,38 @@ fun ChatBubble(
             }
         }
     }
+}
+
+/**
+ * Image from a content:// URI (MMS part or picked photo), decoded off the main thread and
+ * downsampled to roughly [maxSize] so a 12 MP photo doesn't land in memory at full size.
+ */
+@Composable
+fun MmsImage(uri: String, maxSize: Dp, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val maxPx = with(LocalDensity.current) { maxSize.roundToPx() }
+    val bitmap by produceState<ImageBitmap?>(null, uri, maxPx) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val parsed = Uri.parse(uri)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(parsed)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxPx) sample *= 2
+                context.contentResolver.openInputStream(parsed)?.use {
+                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+                }?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    bitmap?.let {
+        Image(
+            bitmap = it,
+            contentDescription = stringResource(R.string.cd_mms_image),
+            contentScale = ContentScale.Fit,
+            modifier = modifier
+                .sizeIn(maxWidth = maxSize, maxHeight = maxSize)
+                .clip(RoundedCornerShape(12.dp)),
+        )
+    } ?: Box(modifier.size(maxSize / 2))
 }

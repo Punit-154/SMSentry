@@ -17,6 +17,10 @@ import androidx.core.content.ContextCompat
 import com.smssentry.data.model.Conversation
 import com.smssentry.data.model.SmsMessage
 import com.smssentry.data.util.ContactResolver
+import com.smssentry.mms.MmsStore
+import com.smssentry.mms.MmsTransport
+import com.smssentry.sms.canReadSms
+import com.smssentry.sms.isDefaultSmsApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -219,15 +223,17 @@ class SmsRepository @Inject constructor(
                         sender = address,
                         text = body,
                         timestamp = date,
-                        isSent = type == Telephony.Sms.MESSAGE_TYPE_SENT,
+                        isSent = type == Telephony.Sms.MESSAGE_TYPE_SENT || type == Telephony.Sms.MESSAGE_TYPE_FAILED,
                         isRead = read == 1,
+                        isFailed = type == Telephony.Sms.MESSAGE_TYPE_FAILED,
                     )
                 )
             }
         }
 
-        // Query fetched newest-first; reverse so callers get oldest-first order
-        messages.reversed()
+        // Merge MMS, keep the newest [limit] across both, return oldest-first
+        val mms = MmsStore.threadMessages(context, threadId, limit, beforeTimestamp)
+        (messages + mms).sortedByDescending { it.timestamp }.take(limit).reversed()
     }
 
     // ── Mark thread as read ──────────────────────────────────────────────
@@ -258,6 +264,10 @@ class SmsRepository @Inject constructor(
     // ── Delete single message ────────────────────────────────────────────
 
     suspend fun deleteMessage(messageId: String): Unit = withContext(Dispatchers.IO) {
+        if (messageId.startsWith(MmsStore.ID_PREFIX)) {
+            MmsStore.delete(context, messageId.removePrefix(MmsStore.ID_PREFIX).toLong())
+            return@withContext
+        }
         contentResolver.delete(
             Telephony.Sms.CONTENT_URI,
             "${Telephony.Sms._ID} = ?",
@@ -268,13 +278,6 @@ class SmsRepository @Inject constructor(
     // ── Existing methods (updated with threadId + isRead) ────────────────
 
     suspend fun getInboxMessages(limit: Int = 50): List<SmsMessage> = withContext(Dispatchers.IO) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val roleManager = context.getSystemService(android.app.role.RoleManager::class.java)
-            if (roleManager != null && !roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_SMS)) {
-                return@withContext emptyList()
-            }
-        }
-
         if (!hasSmsPermission()) return@withContext emptyList()
 
         val messages = mutableListOf<SmsMessage>()
@@ -337,6 +340,9 @@ class SmsRepository @Inject constructor(
 
     suspend fun getMessageById(id: String): SmsMessage? = withContext(Dispatchers.IO) {
         if (!hasSmsPermission()) return@withContext null
+        if (id.startsWith(MmsStore.ID_PREFIX)) {
+            return@withContext id.removePrefix(MmsStore.ID_PREFIX).toLongOrNull()?.let { MmsStore.getMessage(context, it) }
+        }
 
         val cursor = contentResolver.query(
             Telephony.Sms.CONTENT_URI,
@@ -447,12 +453,20 @@ class SmsRepository @Inject constructor(
         }
     }
 
+    /** Sends [text] and/or the image at [imageUri] as MMS. Returns false if it could not be queued. */
+    suspend fun sendMms(recipient: String, text: String, imageUri: Uri?): Boolean = withContext(Dispatchers.IO) {
+        if (!context.isDefaultSmsApp()) return@withContext false
+        try {
+            MmsTransport.send(context, recipient, text, imageUri)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to send MMS", e)
+            false
+        }
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────
 
-    private fun hasSmsPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) ==
-            PackageManager.PERMISSION_GRANTED
-    }
+    private fun hasSmsPermission(): Boolean = context.canReadSms()
 
     // ── Global Search ───────────────────────────────────────────────────
 

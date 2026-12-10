@@ -16,14 +16,14 @@ val apiKey = localProps.getProperty("SMSSENTRY_API_KEY", "")
 
 android {
     namespace = "com.smssentry"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.smssentry"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        targetSdk = 36
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     buildFeatures {
@@ -31,27 +31,23 @@ android {
         buildConfig = true
     }
 
-    // To sign release builds, create a keystore.properties file in the project root with:
-    //   storeFile=path/to/keystore.jks
-    //   storePassword=...
-    //   keyAlias=...
-    //   keyPassword=...
-    // Then uncomment the signingConfigs block below.
-    // signingConfigs {
-    //     create("release") {
-    //         val keystorePropertiesFile = rootProject.file("keystore.properties")
-    //         val keystoreProperties = java.util.Properties()
-    //         if (keystorePropertiesFile.exists()) {
-    //             keystoreProperties.load(keystorePropertiesFile.inputStream())
-    //         }
-    //         storeFile = file(keystoreProperties["storeFile"] as? String ?: "release.jks")
-    //         storePassword = keystoreProperties["storePassword"] as? String ?: ""
-    //         keyAlias = keystoreProperties["keyAlias"] as? String ?: ""
-    //         keyPassword = keystoreProperties["keyPassword"] as? String ?: ""
-    //     }
-    // }
-
-
+    // Release signing: create keystore.properties in the project root (gitignored) with
+    //   storeFile=Z:/Android-Relocated/UserHome/smsentry-upload.jks
+    //   storePassword=...   keyAlias=...   keyPassword=...
+    // Without it, release builds stay unsigned.
+    val keystoreProps = Properties().apply {
+        rootProject.file("keystore.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+    }
+    if (keystoreProps.isNotEmpty()) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
+    }
 
     buildTypes {
         debug {
@@ -67,7 +63,7 @@ android {
             )
             buildConfigField("String", "PROXY_URL", "\"https://smsentry-proxy.joel010-alfred.workers.dev\"")
             buildConfigField("String", "PROXY_API_KEY", "\"$apiKey\"")
-            // signingConfig = signingConfigs.getByName("release")
+            signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }
 

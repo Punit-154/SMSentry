@@ -129,18 +129,7 @@ fun SettingsScreen(
                 },
                 onClick = {
                     if (!state.isDefaultSmsApp) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            val roleManager = context.getSystemService(RoleManager::class.java)
-                            if (roleManager != null && !roleManager.isRoleHeld(RoleManager.ROLE_SMS)) {
-                                val intent = roleManager.createRequestRoleIntent(RoleManager.ROLE_SMS)
-                                roleRequestLauncher.launch(intent)
-                            }
-                        } else {
-                            // Pre-Q fallback
-                            val intent = Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT)
-                            intent.putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, context.packageName)
-                            context.startActivity(intent)
-                        }
+                        roleRequestLauncher.launch(com.smssentry.sms.defaultSmsRoleIntent(context))
                     }
                 },
             )

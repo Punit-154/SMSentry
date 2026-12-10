@@ -5,6 +5,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.pm.PackageManager
 import android.database.ContentObserver
+import com.smssentry.sms.canReadSms
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -68,6 +69,26 @@ class ConversationListViewModel @Inject constructor(
 ) : ViewModel() {
 
     companion object {
+        private const val KEY_LAST_SMS_ID = "last_sms_id"
+        private const val KEY_FLAGGED = "flagged_threads"
+        private val SAFE_PATTERNS = listOf(
+            "otp is", "otp:", "verification code", "transaction of",
+            "credited with", "debited from", "a/c", "account ****",
+            "your order", "delivered to", "out for delivery",
+            "balance is", "available balance", "payment received"
+        )
+        private val SCAM_PHRASES = listOf(
+            "won a prize" to 3, "lottery winner" to 3,
+            "claim your reward" to 3, "send money to" to 3,
+            "selected as winner" to 3, "million dollars" to 3,
+            "account suspended" to 2, "account will be closed" to 2,
+            "click here now" to 2, "free gift" to 2,
+            "limited time offer" to 2, "you have been selected" to 2,
+            "click here" to 1, "congratulations" to 1,
+            "winner" to 1, "prize" to 1,
+            "urgent action" to 1, "immediate action" to 1,
+        )
+
         private const val TAG = "ConversationListVM"
     }
 
@@ -89,10 +110,7 @@ class ConversationListViewModel @Inject constructor(
     private var searchJob: Job? = null
 
     // Permission state — true when READ_SMS is granted
-    private val _hasSmsPermission = MutableStateFlow(
-        ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS)
-            == PackageManager.PERMISSION_GRANTED
-    )
+    private val _hasSmsPermission = MutableStateFlow(context.canReadSms())
     val hasSmsPermission: StateFlow<Boolean> = _hasSmsPermission.asStateFlow()
 
     // Error event channel for surfacing user-facing errors via Snackbar
@@ -270,17 +288,27 @@ class ConversationListViewModel @Inject constructor(
 
     /** Re-check permission (call after returning from Settings). */
     fun recheckPermission() {
-        _hasSmsPermission.value = ContextCompat.checkSelfPermission(
-            context, Manifest.permission.READ_SMS
-        ) == PackageManager.PERMISSION_GRANTED
+        val canRead = context.canReadSms()
+        val gained = canRead && !_hasSmsPermission.value
+        _hasSmsPermission.value = canRead
+        // Role/permission granted while the screen was open (e.g. the role prompt on first
+        // launch): the initial load returned nothing, so load now.
+        if (gained) loadConversations()
     }
 
     private fun loadConversations() {
         viewModelScope.launch {
             _isLoading.value = true
             try {
-                val convos = readConversationsFromProvider()
-                _allConversations.value = convos
+                // Phase 1: draw the list from the Threads table (~1s on 1.7k threads)
+                val t0 = android.os.SystemClock.elapsedRealtime()
+                val threads = readThreads()
+                _allConversations.value = threads
+                _isLoading.value = false
+                val t1 = android.os.SystemClock.elapsedRealtime()
+                // Phase 2: unread counts + scam flags need every SMS body (~4s on 11.7k msgs)
+                _allConversations.value = applySmsStats(threads)
+                Log.d(TAG, "inbox: threads=${t1 - t0}ms stats=${android.os.SystemClock.elapsedRealtime() - t1}ms n=${threads.size}")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load conversations", e)
                 _errorEvent.value = R.string.error_load_conversations
@@ -290,159 +318,118 @@ class ConversationListViewModel @Inject constructor(
         }
     }
 
-    private suspend fun readConversationsFromProvider(): List<Conversation> =
-        withContext(Dispatchers.IO) {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                return@withContext emptyList()
+    /**
+     * List rows straight from the Threads table (covers SMS and MMS). Names come from the
+     * bulk-loaded phone book; numbers are NOT formatted here (PhoneNumberUtils.formatNumber cost
+     * ~1.8ms each = 0.9s for 516 unsaved numbers), the row formats only what is on screen.
+     */
+    private suspend fun readThreads(): List<Conversation> = withContext(Dispatchers.IO) {
+        if (!context.canReadSms()) return@withContext emptyList()
+
+        // recipient_ids reference canonical addresses: fetch them all in one query
+        val addresses = HashMap<Long, String>()
+        context.contentResolver.query(Uri.parse("content://mms-sms/canonical-addresses"), null, null, null, null)
+            ?.use { c ->
+                val id = c.getColumnIndexOrThrow("_id")
+                val addr = c.getColumnIndexOrThrow("address")
+                while (c.moveToNext()) addresses[c.getLong(id)] = c.getString(addr).orEmpty()
             }
 
-            val conversations = mutableListOf<Conversation>()
-
-            // Query conversation threads
-            val threadUri = Uri.parse("content://sms/conversations")
-            val threadCursor = context.contentResolver.query(
-                threadUri,
-                arrayOf("thread_id", "msg_count", "snippet"),
-                null, null, "date DESC"
-            )
-
-            // Track seen thread IDs to prevent duplicates from system provider
-            val seenThreadIds = mutableSetOf<Long>()
-
-            threadCursor?.use { cursor ->
-                val threadIdIdx = cursor.getColumnIndex("thread_id")
-                val msgCountIdx = cursor.getColumnIndex("msg_count")
-                val snippetIdx = cursor.getColumnIndex("snippet")
-                if (threadIdIdx == -1 || msgCountIdx == -1 || snippetIdx == -1) return@withContext emptyList()
-
-                while (cursor.moveToNext()) {
-                    val threadId = cursor.getLong(threadIdIdx)
-                    // Skip duplicate thread IDs from system provider
-                    if (!seenThreadIds.add(threadId)) continue
-                    val messageCount = cursor.getInt(msgCountIdx)
-                    val snippet = cursor.getString(snippetIdx) ?: ""
-
-                    // Get the latest message details for this thread
-                    val threadInfo = getThreadInfo(threadId, snippet)
-                    if (threadInfo != null) {
-                        conversations.add(
-                            threadInfo.copy(messageCount = messageCount)
-                        )
-                    }
-                }
+        val conversations = mutableListOf<Conversation>()
+        context.contentResolver.query(
+            Uri.parse("content://mms-sms/conversations?simple=true"),
+            arrayOf("_id", "message_count", "snippet", "date", "recipient_ids", "read"),
+            "message_count > 0", null, "date DESC"
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val firstRecipient = c.getString(4).orEmpty().split(' ').firstOrNull { it.isNotBlank() }?.toLongOrNull()
+                val address = firstRecipient?.let(addresses::get)?.takeIf { it.isNotBlank() } ?: continue
+                val contact = contactResolver.resolveForList(address)
+                conversations += Conversation(
+                    threadId = c.getLong(0),
+                    address = address,
+                    displayName = contact.displayName,
+                    photoUri = contact.photoUri,
+                    lastMessage = c.getString(2).orEmpty().ifBlank { context.getString(R.string.mms_snippet) },
+                    lastTimestamp = c.getLong(3),
+                    unreadCount = if (c.getInt(5) == 0) 1 else 0,
+                    messageCount = c.getInt(1),
+                )
             }
-
-            conversations
         }
+        conversations
+    }
 
     /**
-     * Queries all messages in a thread to compute aggregate metadata:
-     * address, timestamp, unread count, and scam-flagged status.
-     *
-     * Scam flagging uses the same weighted scoring approach as [RealSMSSentryAI.classifyByRules]
-     * to maintain consistency between the inbox badge and the classification result.
+     * Exact unread counts and inbox scam flags. Never reads every SMS body: unread comes from
+     * two read=0 queries (thread_id only), flags from an incremental scan of SMS newer than the
+     * last scanned _id. Reading all 11.7k bodies took ~2.6s on a Galaxy F41.
      */
-    private fun getThreadInfo(threadId: Long, snippet: String): Conversation? {
-        // Query the latest message in the thread for address, timestamp, read status
-        val cursor = context.contentResolver.query(
-            Telephony.Sms.CONTENT_URI,
-            arrayOf(
-                Telephony.Sms.ADDRESS,
-                Telephony.Sms.DATE,
-                Telephony.Sms.BODY,
-                Telephony.Sms.READ
-            ),
-            "${Telephony.Sms.THREAD_ID} = ?",
-            arrayOf(threadId.toString()),
-            "${Telephony.Sms.DATE} DESC"
-        )
-
-        return cursor?.use {
-            if (it.moveToFirst()) {
-                val addressIdx = it.getColumnIndex(Telephony.Sms.ADDRESS)
-                val dateIdx = it.getColumnIndex(Telephony.Sms.DATE)
-                val bodyIdx = it.getColumnIndex(Telephony.Sms.BODY)
-                val readIdx = it.getColumnIndex(Telephony.Sms.READ)
-
-                // ADDRESS is essential — bail out if the column is missing
-                if (addressIdx == -1 || dateIdx == -1) return@use null
-
-                val address = it.getString(addressIdx) ?: return@use null
-                val timestamp = it.getLong(dateIdx)
-                val body = if (bodyIdx != -1) it.getString(bodyIdx) ?: snippet else snippet
-
-                // Count unread messages in thread
-                var unreadCount = 0
-                // Check for flagged content using weighted scoring
-                var isFlagged = false
-
-                // Safe sender detection: alphanumeric IDs (e.g., VM-HDFCBK) are business senders
-                val isBusinessSender = address.isNotBlank() &&
-                    !address.all { c -> c.isDigit() || c == '+' } &&
-                    address.any { c -> c.isLetter() }
-
-                // Safe content patterns — these indicate legitimate messages
-                val safePatterns = listOf(
-                    "otp is", "otp:", "verification code", "transaction of",
-                    "credited with", "debited from", "a/c", "account ****",
-                    "your order", "delivered to", "out for delivery",
-                    "balance is", "available balance", "payment received"
-                )
-
-                // Weighted scam indicators (phrase to weight)
-                val scamPhrases = listOf(
-                    "won a prize" to 3, "lottery winner" to 3,
-                    "claim your reward" to 3, "send money to" to 3,
-                    "selected as winner" to 3, "million dollars" to 3,
-                    "account suspended" to 2, "account will be closed" to 2,
-                    "click here now" to 2, "free gift" to 2,
-                    "limited time offer" to 2, "you have been selected" to 2,
-                    "click here" to 1, "congratulations" to 1,
-                    "winner" to 1, "prize" to 1,
-                    "urgent action" to 1, "immediate action" to 1,
-                )
-
-                // Iterate through all messages in this thread
-                it.moveToPosition(-1) // reset cursor
-                while (it.moveToNext()) {
-                    if (readIdx != -1) {
-                        val read = it.getInt(readIdx)
-                        if (read == 0) unreadCount++
-                    }
-
-                    if (!isFlagged && bodyIdx != -1) {
-                        val msgBody = it.getString(bodyIdx)?.lowercase() ?: ""
-
-                        // Skip flagging if message has safe content from business sender
-                        val hasSafeContent = safePatterns.any { p -> msgBody.contains(p) }
-                        if (isBusinessSender && hasSafeContent) continue
-
-                        val weightedScore = scamPhrases.sumOf { (phrase, weight) ->
-                            if (msgBody.contains(phrase)) weight else 0
-                        }
-                        val adjustedScore = if (isBusinessSender) weightedScore / 2 else weightedScore
-                        if (adjustedScore >= 4) isFlagged = true
-                    }
-                }
-
-                // Resolve contact
-                val contactInfo = contactResolver.resolve(address)
-
-                Conversation(
-                    threadId = threadId,
-                    address = address,
-                    displayName = contactInfo.displayName,
-                    photoUri = contactInfo.photoUri,
-                    lastMessage = body,
-                    lastTimestamp = timestamp,
-                    unreadCount = unreadCount,
-                    messageCount = 0, // will be set by caller
-                    isFlagged = isFlagged
-                )
-            } else null
+    private suspend fun applySmsStats(threads: List<Conversation>): List<Conversation> = withContext(Dispatchers.IO) {
+        if (!context.canReadSms()) return@withContext threads
+        val unread = HashMap<Long, Int>()
+        fun countUnread(uri: Uri, selection: String) {
+            context.contentResolver.query(uri, arrayOf("thread_id"), selection, null, null)?.use { c ->
+                while (c.moveToNext()) unread.merge(c.getLong(0), 1, Int::plus)
+            }
         }
+        countUnread(Telephony.Sms.CONTENT_URI,
+            "${Telephony.Sms.READ} = 0 AND ${Telephony.Sms.TYPE} = ${Telephony.Sms.MESSAGE_TYPE_INBOX}")
+        countUnread(Telephony.Mms.CONTENT_URI,
+            "${Telephony.Mms.READ} = 0 AND ${Telephony.Mms.MESSAGE_BOX} = ${Telephony.Mms.MESSAGE_BOX_INBOX}")
+        val flagged = scanNewMessagesForScams()
+        threads.map {
+            it.copy(unreadCount = unread[it.threadId] ?: 0, isFlagged = it.threadId in flagged)
+        }
+    }
+
+    private val scanPrefs = context.getSharedPreferences("inbox_scam_scan", Context.MODE_PRIVATE)
+
+    /**
+     * Scores only SMS with _id above the stored watermark and remembers flagged threads.
+     * First run scans everything once; later loads touch just the new messages.
+     * ponytail: SMS _id is assumed monotonic (true for new inserts); a reused _id after deleting
+     * the newest row would be skipped. Switch to a date watermark if that ever matters.
+     */
+    @Synchronized
+    private fun scanNewMessagesForScams(): Set<Long> {
+        val lastId = scanPrefs.getLong(KEY_LAST_SMS_ID, 0L)
+        val flagged = scanPrefs.getStringSet(KEY_FLAGGED, emptySet()).orEmpty()
+            .mapNotNullTo(HashSet()) { it.toLongOrNull() }
+        var maxId = lastId
+        context.contentResolver.query(
+            Telephony.Sms.CONTENT_URI,
+            arrayOf(Telephony.Sms._ID, Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY),
+            "${Telephony.Sms._ID} > ?", arrayOf(lastId.toString()), null
+        )?.use { c ->
+            while (c.moveToNext()) {
+                maxId = maxOf(maxId, c.getLong(0))
+                val threadId = c.getLong(1)
+                if (threadId !in flagged && looksLikeScam(c.getString(3).orEmpty(), c.getString(2).orEmpty())) {
+                    flagged += threadId
+                }
+            }
+        }
+        if (maxId != lastId) {
+            scanPrefs.edit()
+                .putLong(KEY_LAST_SMS_ID, maxId)
+                .putStringSet(KEY_FLAGGED, flagged.mapTo(HashSet()) { it.toString() })
+                .apply()
+        }
+        return flagged
+    }
+
+    /**
+     * Inbox badge scoring (weighted phrases, halved for alphanumeric business senders,
+     * skipped when a business sender's text has OTP/transaction patterns).
+     */
+    private fun looksLikeScam(body: String, address: String): Boolean {
+        val text = body.lowercase()
+        val isBusinessSender = address.isNotBlank() &&
+            !address.all { it.isDigit() || it == '+' } && address.any { it.isLetter() }
+        if (isBusinessSender && SAFE_PATTERNS.any { text.contains(it) }) return false
+        val score = SCAM_PHRASES.sumOf { (phrase, weight) -> if (text.contains(phrase)) weight else 0 }
+        return (if (isBusinessSender) score / 2 else score) >= 4
     }
 
     /**
@@ -464,11 +451,9 @@ class ConversationListViewModel @Inject constructor(
             }
         }
         smsObserver = observer
-        context.contentResolver.registerContentObserver(
-            Telephony.Sms.CONTENT_URI,
-            true,
-            observer
-        )
+        // Same observer on both providers so new MMS refresh the screen too
+        context.contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
+        context.contentResolver.registerContentObserver(Telephony.Mms.CONTENT_URI, true, observer)
     }
 
     override fun onCleared() {

@@ -157,13 +157,14 @@ class ChatViewModel @Inject constructor(
         loadMessages()
     }
 
-    fun sendMessage(text: String) {
-        if (text.isBlank() || address.isBlank()) return
+    fun sendMessage(text: String, image: android.net.Uri? = null) {
+        if ((text.isBlank() && image == null) || address.isBlank()) return
         _isSending.value = true
         _sendError.value = null
         viewModelScope.launch {
             try {
-                val success = smsRepository.sendSms(address, text)
+                val success = if (image != null) smsRepository.sendMms(address, text, image)
+                              else smsRepository.sendSms(address, text)
                 if (success) {
                     loadMessages()
                 } else {
@@ -216,11 +217,9 @@ class ChatViewModel @Inject constructor(
             }
         }
         smsObserver = observer
-        context.contentResolver.registerContentObserver(
-            Telephony.Sms.CONTENT_URI,
-            true,
-            observer
-        )
+        // Same observer on both providers so new MMS refresh the screen too
+        context.contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
+        context.contentResolver.registerContentObserver(Telephony.Mms.CONTENT_URI, true, observer)
     }
 
     override fun onCleared() {

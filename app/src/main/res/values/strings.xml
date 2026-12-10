@@ -337,4 +337,7 @@
 
     <!-- Search empty state -->
     <string name="no_search_results_for">No results found for \"%1$s\"</string>
+    <string name="cd_mms_image">Picture message</string>
+    <string name="mms_snippet">Multimedia message</string>
+    <string name="mms_not_sent">Not sent</string>
 </resources>

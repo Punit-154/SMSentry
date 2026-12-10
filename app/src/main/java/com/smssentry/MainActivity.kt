@@ -28,6 +28,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.navigation.compose.rememberNavController
 import com.smssentry.sms.NotificationHelper
+import com.smssentry.sms.defaultSmsRoleIntent
+import com.smssentry.sms.isDefaultSmsApp
 import com.smssentry.ui.navigation.SMSSentryNavGraph
 import com.smssentry.ui.navigation.Screen
 import com.smssentry.ui.theme.SMSSentryTheme
@@ -45,15 +47,16 @@ class MainActivity : ComponentActivity() {
     private val requestSmsPermission = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { permissions ->
-        val allGranted = permissions.values.all { it }
-        if (!allGranted) {
+        // Only SMS denials warrant the restricted-settings dialog; contacts/notifications are optional.
+        if (permissions.any { (perm, granted) -> !granted && "SMS" in perm }) {
             showRestrictedSettingsDialog.value = true
         }
     }
 
+    // Play policy: the default-handler prompt comes before any runtime permission request.
     private val requestRoleLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
-    ) { /* Role result handled automatically */ }
+    ) { requestRuntimePermissions() }
 
     private val showRestrictedSettingsDialog = mutableStateOf(value = false)
 
@@ -64,8 +67,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        requestSmsPermissions()
-        requestDefaultSmsRole()
+        if (savedInstanceState == null) {
+            if (isDefaultSmsApp()) requestRuntimePermissions()
+            else requestRoleLauncher.launch(defaultSmsRoleIntent(this))
+        }
 
         // Handle deep-link from notification
         handleNotificationIntent(intent)
@@ -202,48 +207,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestSmsPermissions() {
-        val permissions = mutableListOf<String>()
-
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_SMS)
-            != PackageManager.PERMISSION_GRANTED) {
-            permissions.add(Manifest.permission.READ_SMS)
-        }
-
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECEIVE_SMS)
-            != PackageManager.PERMISSION_GRANTED) {
-            permissions.add(Manifest.permission.RECEIVE_SMS)
-        }
-
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.SEND_SMS)
-            != PackageManager.PERMISSION_GRANTED) {
-            permissions.add(Manifest.permission.SEND_SMS)
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-                permissions.add(Manifest.permission.POST_NOTIFICATIONS)
+    /**
+     * Runs after the role prompt. SMS permissions are only requested while we hold the role
+     * (the role normally grants them already); notifications and contacts are asked either way.
+     */
+    private fun requestRuntimePermissions() {
+        val wanted = buildList {
+            if (isDefaultSmsApp()) {
+                add(Manifest.permission.READ_SMS)
+                add(Manifest.permission.RECEIVE_SMS)
+                add(Manifest.permission.SEND_SMS)
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
+            add(Manifest.permission.READ_CONTACTS)
         }
-
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS)
-            != PackageManager.PERMISSION_GRANTED) {
-            permissions.add(Manifest.permission.READ_CONTACTS)
+        val missing = wanted.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
-
-        if (permissions.isNotEmpty()) {
-            requestSmsPermission.launch(permissions.toTypedArray())
-        }
-    }
-
-    private fun requestDefaultSmsRole() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val roleManager = getSystemService(android.app.role.RoleManager::class.java)
-            if (roleManager != null && !roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_SMS)) {
-                val roleIntent = roleManager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_SMS)
-                requestRoleLauncher.launch(roleIntent)
-            }
-        }
+        if (missing.isNotEmpty()) requestSmsPermission.launch(missing.toTypedArray())
     }
 }

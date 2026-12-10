@@ -1,7 +1,7 @@
 package com.smssentry.ui.settings
 
 import android.app.Application
-import android.app.role.RoleManager
+import com.smssentry.sms.isDefaultSmsApp
 import android.os.Build
 import android.provider.Telephony
 import android.util.Log
@@ -83,15 +83,7 @@ class SettingsViewModel @Inject constructor(
         _isDefaultSmsApp.value = checkDefaultSmsApp()
     }
 
-    private fun checkDefaultSmsApp(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val roleManager = application.getSystemService(RoleManager::class.java)
-            roleManager?.isRoleHeld(RoleManager.ROLE_SMS) ?: false
-        } else {
-            // Pre-Q fallback
-            Telephony.Sms.getDefaultSmsPackage(application) == application.packageName
-        }
-    }
+    private fun checkDefaultSmsApp(): Boolean = application.isDefaultSmsApp()
 
     private fun getAppVersion(): String {
         return try {

@@ -1,5 +1,9 @@
 package com.smssentry.ui.chat
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
@@ -37,6 +41,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
@@ -135,6 +141,10 @@ fun ChatScreen(
     val isLoading = !hasLoaded
 
     var messageText by rememberSaveable { mutableStateOf("") }
+    var attachment by remember { mutableStateOf<Uri?>(null) }
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) attachment = uri
+    }
     var showMenu by remember { mutableStateOf(false) }
     var selectedMessage by remember { mutableStateOf<SmsMessage?>(null) }
     var messageToDelete by remember { mutableStateOf<SmsMessage?>(null) }
@@ -510,11 +520,15 @@ fun ChatScreen(
             ChatInputBar(
                 text = messageText,
                 onTextChange = { messageText = it },
+                attachment = attachment,
+                onAttach = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onRemoveAttachment = { attachment = null },
                 onSend = {
                     val txt = messageText.trim()
-                    if (txt.isNotEmpty()) {
-                        viewModel.sendMessage(txt)
+                    if (txt.isNotEmpty() || attachment != null) {
+                        viewModel.sendMessage(txt, attachment)
                         messageText = ""
+                        attachment = null
                     }
                 },
                 isSending = isSending,
@@ -702,11 +716,16 @@ private fun TimeGapRow(timestamp: Long) {
 private fun ChatInputBar(
     text: String,
     onTextChange: (String) -> Unit,
+    attachment: Uri?,
+    onAttach: () -> Unit,
+    onRemoveAttachment: () -> Unit,
     onSend: () -> Unit,
     isSending: Boolean,
 ) {
     val smsLimit = 160
-    val showCounter = text.length > smsLimit - 20 // Show when nearing limit
+    // An attachment turns the message into MMS, where the SMS segment counter is meaningless
+    val showCounter = attachment == null && text.length > smsLimit - 20
+    val canSend = (text.isNotBlank() || attachment != null) && !isSending
 
     Surface(
         shadowElevation = 8.dp,
@@ -737,12 +756,36 @@ private fun ChatInputBar(
                 )
             }
 
+            if (attachment != null) {
+                Box(modifier = Modifier.padding(start = 16.dp, top = 8.dp)) {
+                    MmsImage(uri = attachment.toString(), maxSize = 96.dp)
+                    IconButton(
+                        onClick = onRemoveAttachment,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.8f)),
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = stringResource(R.string.cancel),
+                            tint = MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.Bottom,
             ) {
+                IconButton(onClick = onAttach, enabled = !isSending, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.Image, contentDescription = "Attach image")
+                }
                 OutlinedTextField(
                     value = text,
                     onValueChange = onTextChange,
@@ -765,19 +808,19 @@ private fun ChatInputBar(
                 Spacer(modifier = Modifier.width(8.dp))
                 IconButton(
                     onClick = onSend,
-                    enabled = text.isNotBlank() && !isSending,
+                    enabled = canSend,
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(
-                            if (text.isNotBlank() && !isSending) MaterialTheme.colorScheme.primary
+                            if (canSend) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.surfaceContainerHigh
                         ),
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Send,
                         contentDescription = stringResource(R.string.cd_send),
-                        tint = if (text.isNotBlank() && !isSending) MaterialTheme.colorScheme.onPrimary
+                        tint = if (canSend) MaterialTheme.colorScheme.onPrimary
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
