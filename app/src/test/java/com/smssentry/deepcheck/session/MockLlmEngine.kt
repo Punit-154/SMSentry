@@ -7,6 +7,8 @@ import java.io.IOException
 
 class MockLlmEngine(private val script: List<String> = emptyList()) : LlmInferenceEngine {
     private var index = 0
+    /** Every user turn the session sent, in order. */
+    val prompts = mutableListOf<String>()
 
     override suspend fun load() { /* no-op */ }
 
@@ -32,6 +34,7 @@ class MockLlmEngine(private val script: List<String> = emptyList()) : LlmInferen
 
 class MockConversationSession(private val mockEngine: MockLlmEngine) : LlmConversationSession(null) {
     override suspend fun sendTurn(userText: String): String {
+        mockEngine.prompts += userText
         return mockEngine.nextResponse()
     }
     override fun close() {}

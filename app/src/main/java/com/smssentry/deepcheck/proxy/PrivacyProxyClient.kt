@@ -6,7 +6,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -14,6 +16,9 @@ import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+
+/** One web result from the proxy's /search (Firecrawl). Text is untrusted third-party content. */
+data class WebContext(val url: String, val text: String)
 
 data class WhoisResult(
     val creationDate: LocalDate?,
@@ -33,10 +38,15 @@ class PrivacyProxyClient(
         .writeTimeout(5, TimeUnit.SECONDS)
         .certificatePinner(
             okhttp3.CertificatePinner.Builder()
-                // Pin Cloudflare's intermediate CA (E1) — used for workers.dev
+                // Live chain (checked Dec 2026): workers.dev -> Google Trust Services WE1 -> GTS Root R4.
+                // The two original pins matched nothing in that chain, so every request failed TLS.
+                .add("*.workers.dev", "sha256/kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=") // GTS WE1 (intermediate)
+                .add("*.workers.dev", "sha256/mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c=") // GTS Root R4
+                // Original pins kept as backups in case Cloudflare moves workers.dev back to that CA
                 .add("*.workers.dev", "sha256/jQJTbIh0grw0/1TkHSumWb+Fs0Ggogr621gT3PvPKG0=")
-                // Pin Cloudflare's intermediate CA (R2 backup)
                 .add("*.workers.dev", "sha256/5C8kvU039KouVrl52D0eZSGf4Onjo4Khs8tmyTlV3nU=")
+                // ponytail: Cloudflare rotates workers.dev CAs (Let's Encrypt, GTS, SSL.com); a rotation to a
+                // CA not listed here breaks all lookups again. Re-check with openssl s_client after any outage.
                 .build()
         )
         .addInterceptor { chain ->
@@ -111,7 +121,10 @@ class PrivacyProxyClient(
         }
 
         val now = System.currentTimeMillis()
-        if (now - lastHealthCheckTime < 5 * 60 * 1000) {
+        // Cache a healthy proxy for 5 min but a failed check only for 30 s, so one blip
+        // doesn't switch internet lookups off for the next several Deep Checks.
+        val ttl = if (lastHealthCheckResult) 5 * 60 * 1000L else 30 * 1000L
+        if (now - lastHealthCheckTime < ttl) {
             return lastHealthCheckResult
         }
 
@@ -124,6 +137,7 @@ class PrivacyProxyClient(
                 val response = client.newCall(request).execute()
                 response.use {
                     val success = it.isSuccessful
+                    if (it.code == 401) Log.e(TAG, "Proxy rejected the API key (401): PROXY_API_KEY does not match the worker's API_KEY secret")
                     lastHealthCheckResult = success
                     lastHealthCheckTime = now
                     if (success) recordSuccess() else recordFailure()
@@ -176,8 +190,9 @@ class PrivacyProxyClient(
                     val result = json.decodeFromString<WhoisResponse>(body)
                     recordSuccess()
                     WhoisResult(
+                        // RDAP dates are full timestamps ("2025-07-16T11:03:17.844Z"); keep the date part
                         creationDate = result.creationDate?.let {
-                            try { LocalDate.parse(it) } catch (e: Exception) { null }
+                            try { LocalDate.parse(it.take(10)) } catch (e: Exception) { null }
                         },
                         registrar = result.registrar
                     )
@@ -194,6 +209,43 @@ class PrivacyProxyClient(
         } catch (e: IOException) {
             recordFailure()
             throw e
+        }
+    }
+
+    /**
+     * Web search through the proxy (Firecrawl), for retrieval-augmented analysis. Sends only
+     * normalized entities (link domain, brand, business sender ID), never the SMS text. The
+     * worker rejects anything else. Returns an empty list when search is unavailable.
+     */
+    suspend fun search(domain: String?, brand: String?, senderHeader: String?): List<WebContext> {
+        if (baseUrl.isNullOrBlank() || isCircuitOpen()) return emptyList()
+        if (domain == null && brand == null && senderHeader == null) return emptyList()
+        return try {
+            withContext(Dispatchers.IO) {
+                val body = json.encodeToString(SearchRequest.serializer(), SearchRequest(domain = domain, brand = brand, senderHeader = senderHeader))
+                val request = Request.Builder()
+                    .url("$baseUrl/search")
+                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .build()
+                // Firecrawl can take ~10s server-side, longer than the default 10s read timeout
+                client.newBuilder().readTimeout(15, TimeUnit.SECONDS).build().newCall(request).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        Log.w(TAG, "search failed: HTTP ${resp.code}")
+                        if (resp.code >= 500) recordFailure()
+                        return@withContext emptyList()
+                    }
+                    recordSuccess()
+                    json.decodeFromString<SearchResponse>(resp.body?.string().orEmpty())
+                        .context.map { WebContext(it.url, it.text) }
+                }
+            }
+        } catch (e: IOException) {
+            Log.w(TAG, "search I/O error: ${e.message}")
+            recordFailure()
+            emptyList()
+        } catch (e: Exception) {
+            Log.e(TAG, "search unexpected error", e)
+            emptyList()
         }
     }
 
@@ -237,6 +289,21 @@ class PrivacyProxyClient(
         }
     }
 }
+
+@Serializable
+private data class SearchRequest(
+    val schemaVersion: Int = 1,
+    val domain: String? = null,
+    val brand: String? = null,
+    val senderHeader: String? = null,
+    val locale: String = "en-IN",
+)
+
+@Serializable
+private data class SearchResponse(val context: List<SearchItem> = emptyList())
+
+@Serializable
+private data class SearchItem(val url: String, val text: String)
 
 @Serializable
 private data class WhoisResponse(

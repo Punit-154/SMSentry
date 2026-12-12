@@ -32,7 +32,9 @@ object FastPathFilter {
         sender: String,
         allowlistDao: AllowlistDao,
         historyDao: HistoryDao,
-        personalLearningDao: PersonalLearningDao? = null
+        personalLearningDao: PersonalLearningDao? = null,
+        /** false for user-started Deep Checks: re-check instead of replaying a stored verdict. */
+        useHistory: Boolean = true,
     ): PreFilterResult {
         // Step 1: Allowlist sender
         if (allowlistDao.containsSender(sender)) {
@@ -77,10 +79,11 @@ object FastPathFilter {
             return PreFilterResult("SAFE", 0.90f, context.getString(R.string.reason_otp_safe))
         }
 
-        val prefix = smsBody.take(10)
-        val hash = HashUtil.hashSms(sender, prefix)
+        // Must match the key DeepCheckSession.recordHistory writes (sender + full text);
+        // a 10-char prefix never matched and also collided ("Dear Custo...").
+        val hash = HashUtil.hashSms(sender, smsBody)
         val historyEntry = historyDao.get(hash)
-        if (historyEntry != null && historyEntry.verdict == "SCAM") {
+        if (useHistory && historyEntry != null && historyEntry.verdict == "SCAM") {
             return PreFilterResult("SCAM", 0.98f, context.getString(R.string.reason_previous_scam))
         }
 

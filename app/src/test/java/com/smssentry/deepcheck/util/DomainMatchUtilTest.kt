@@ -49,4 +49,12 @@ class DomainMatchUtilTest {
     fun `extractEtldPlus1 for com au`() {
         assertEquals("example.com.au", DomainMatchUtil.extractEtldPlus1("www.example.com.au"))
     }
+
+    @Test
+    fun `bank_in links match the bank's official domains`() {
+        assertEquals("hdfc.bank.in", DomainMatchUtil.extractEtldPlus1("1.hdfc.bank.in"))
+        assertTrue(DomainMatchUtil.domainMatchesOfficial("1.hdfc.bank.in", "hdfcbank.com,hdfc.bank.in"))
+        assertTrue(DomainMatchUtil.domainMatchesOfficial("netbanking.hdfcbank.com", "hdfcbank.com,hdfc.bank.in"))
+        assertFalse(DomainMatchUtil.domainMatchesOfficial("hdfc-kyc.bank-in.co", "hdfcbank.com,hdfc.bank.in"))
+    }
 }

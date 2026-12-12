@@ -300,6 +300,16 @@ fun DetailScreen(
                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                // Without the model the session runs the same evidence checks
+                                // (scam DB, domain registration, official site, brand) with a rule-based verdict.
+                                OutlinedButton(
+                                    onClick = { viewModel.startDeepCheck() },
+                                    enabled = !isInvestigating,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Text(stringResource(R.string.quick_check_no_model))
+                                }
                             }
 
                             ModelRepository.State.DOWNLOADING -> {

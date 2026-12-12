@@ -1,6 +1,21 @@
 name = "smsentry-proxy"
 main = "src/index.js"
-compatibility_date = "2024-01-01"
+# Matches the live deployment (read from the Cloudflare API on 2026-12-11)
+compatibility_date = "2026-07-26"
+
+[vars]
+FIRECRAWL_TRANSIENT_RAG_ENABLED = "true"
+FIRECRAWL_DAILY_LIMIT = "900"
+# GOOGLE_WEB_RISK_ENABLED is unset: no GOOGLE_WEB_RISK_API_KEY secret exists yet
+
+# Secrets (set with `wrangler secret put`, never committed): API_KEY, FIRECRAWL_API_KEY
+
+[[durable_objects.bindings]]
+name = "RATE_LIMITER"
+class_name = "RateLimiter"
+
+[observability]
+enabled = true
 
 [dev]
 port = 8787

@@ -38,6 +38,7 @@ class ToolExecutor(
                     val result = FetchPageTool(proxyClient).fetch(arguments.trim())
                     if (result.startsWith("Error")) ToolResult.Error(result) else ToolResult.Success(result)
                 }
+                "web_search" -> executeWebSearch(arguments)
                 "lookup_allowlist" -> executeLookupAllowlist(arguments)
                 "search_personal_db" -> executeSearchPersonalDb(arguments)
                 else -> ToolResult.Error("Unknown tool: $toolName")
@@ -163,6 +164,23 @@ class ToolExecutor(
         } else {
             ToolResult.Success("No brand mismatch detected.")
         }
+    }
+
+    /** RAG retrieval: web results about the link domain / brand / sender, as untrusted context. */
+    private suspend fun executeWebSearch(arguments: String): ToolResult {
+        val args = parseJsonObject(arguments.trim())
+        val domain = getString(args, "domain")
+        val brand = getString(args, "brand")
+        val sender = getString(args, "sender_header")
+        if (domain == null && brand == null && sender == null) return ToolResult.Error("Nothing to search for.")
+        if (proxyClient == null || !proxyClient.isAvailable()) return ToolResult.Success("Web search unavailable (offline).")
+        val results = proxyClient.search(domain, brand, sender)
+        if (results.isEmpty()) return ToolResult.Success("Web search found nothing relevant.")
+        return ToolResult.Success(results.joinToString("\n") { "[${it.url}] ${it.text.take(WEB_SNIPPET_CHARS)}" })
+    }
+
+    private companion object {
+        const val WEB_SNIPPET_CHARS = 400
     }
 
     private suspend fun executeWhoisLookup(arguments: String): ToolResult {

@@ -340,4 +340,5 @@
     <string name="cd_mms_image">Picture message</string>
     <string name="mms_snippet">Multimedia message</string>
     <string name="mms_not_sent">Not sent</string>
+    <string name="quick_check_no_model">Quick check without AI model</string>
 </resources>

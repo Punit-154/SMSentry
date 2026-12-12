@@ -6,7 +6,9 @@ object DomainMatchUtil {
         "co.in", "com.au", "org.uk", "co.uk", "com.br", "co.jp",
         "co.kr", "com.cn", "com.mx", "co.nz", "com.sg", "com.hk",
         "com.tw", "co.za", "com.ar", "co.in", "org.in", "net.in",
-        "gov.in", "edu.in"
+        "gov.in", "edu.in",
+        // RBI-mandated zones for banks / financial entities (2025): hdfc.bank.in, sbi.bank.in ...
+        "bank.in", "fin.in"
     )
 
     fun extractEtldPlus1(domain: String): String {
@@ -23,9 +25,9 @@ object DomainMatchUtil {
         return parts.takeLast(2).joinToString(".")
     }
 
-    fun domainMatchesOfficial(linkedDomain: String, officialDomain: String): Boolean {
+    /** [officialDomains] may list several comma-separated domains (e.g. "hdfcbank.com,hdfc.bank.in"). */
+    fun domainMatchesOfficial(linkedDomain: String, officialDomains: String): Boolean {
         val linkedEtld1 = extractEtldPlus1(linkedDomain)
-        val officialEtld1 = extractEtldPlus1(officialDomain)
-        return linkedEtld1 == officialEtld1
+        return officialDomains.split(',').any { extractEtldPlus1(it.trim()) == linkedEtld1 }
     }
 }
